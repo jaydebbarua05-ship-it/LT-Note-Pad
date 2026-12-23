@@ -122,6 +122,7 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
 
+                      <!-- Open .txt and .text files -->
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW"/>
                           <category android:name="android.intent.category.DEFAULT"/>
@@ -136,6 +137,7 @@ jobs:
                           <data android:scheme="file" android:mimeType="text/plain"/>
                       </intent-filter>
 
+                      <!-- Open .html and .htm files -->
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW"/>
                           <category android:name="android.intent.category.DEFAULT"/>
@@ -157,13 +159,7 @@ jobs:
                           <data android:scheme="content" android:mimeType="application/xhtml+xml"/>
                       </intent-filter>
 
-                      <intent-filter>
-                          <action android:name="android.intent.action.VIEW"/>
-                          <category android:name="android.intent.category.DEFAULT"/>
-                          <category android:name="android.intent.category.BROWSABLE"/>
-                          <data android:scheme="content" android:mimeType="application/octet-stream"/>
-                      </intent-filter>
-
+                      <!-- Share text or HTML files -->
                       <intent-filter>
                           <action android:name="android.intent.action.SEND"/>
                           <category android:name="android.intent.category.DEFAULT"/>
@@ -193,16 +189,25 @@ jobs:
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.webkit.WebChromeClient;
+          import android.webkit.JavascriptInterface;
+          import android.util.Base64;
 
           import java.io.InputStream;
+          import java.io.OutputStream;
           import java.io.ByteArrayOutputStream;
           import java.nio.charset.StandardCharsets;
 
           public class MainActivity extends Activity {
 
+              private static final int OPEN_REQUEST = 1001;
+              private static final int SAVE_REQUEST = 1002;
+
               private WebView webView;
+
               private String pendingName;
               private String pendingContent;
+              private byte[] pendingSaveBytes;
+
               private boolean pageReady = false;
 
               @Override
@@ -215,6 +220,11 @@ jobs:
                   webView.getSettings().setDomStorageEnabled(true);
                   webView.getSettings().setAllowFileAccess(true);
                   webView.getSettings().setAllowContentAccess(true);
+
+                  webView.addJavascriptInterface(
+                      new AndroidBridge(),
+                      "AndroidBridge"
+                  );
 
                   webView.setWebViewClient(new WebViewClient() {
                       @Override
@@ -235,6 +245,89 @@ jobs:
                   handleFileIntent(getIntent());
               }
 
+              // JavaScript bridge used by index.html
+              public class AndroidBridge {
+
+                  @JavascriptInterface
+                  public void openFile() {
+                      runOnUiThread(() -> {
+                          try {
+                              Intent intent = new Intent(
+                                  Intent.ACTION_OPEN_DOCUMENT
+                              );
+
+                              intent.addCategory(
+                                  Intent.CATEGORY_OPENABLE
+                              );
+
+                              intent.setType("*/*");
+
+                              startActivityForResult(
+                                  intent,
+                                  OPEN_REQUEST
+                              );
+
+                          } catch (Exception e) {
+                              showMessage("Unable to open file picker");
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void saveFile(
+                      String name,
+                      String mime,
+                      String base64
+                  ) {
+                      try {
+                          byte[] bytes = Base64.decode(
+                              base64,
+                              Base64.DEFAULT
+                          );
+
+                          runOnUiThread(() -> {
+                              try {
+                                  pendingSaveBytes = bytes;
+
+                                  Intent intent = new Intent(
+                                      Intent.ACTION_CREATE_DOCUMENT
+                                  );
+
+                                  intent.addCategory(
+                                      Intent.CATEGORY_OPENABLE
+                                  );
+
+                                  intent.setType(
+                                      mime == null || mime.isEmpty()
+                                          ? "*/*"
+                                          : mime
+                                  );
+
+                                  intent.putExtra(
+                                      Intent.EXTRA_TITLE,
+                                      name == null || name.isEmpty()
+                                          ? "Note.txt"
+                                          : name
+                                  );
+
+                                  startActivityForResult(
+                                      intent,
+                                      SAVE_REQUEST
+                                  );
+
+                              } catch (Exception e) {
+                                  pendingSaveBytes = null;
+                                  showMessage("Unable to save file");
+                              }
+                          });
+
+                      } catch (Exception e) {
+                          showMessage("Unable to prepare file");
+                      }
+                  }
+              }
+
+              // Receive files from Android Open With
               private void handleFileIntent(Intent intent) {
                   if (intent == null) return;
 
@@ -248,7 +341,8 @@ jobs:
 
                       if (android.os.Build.VERSION.SDK_INT >= 33) {
                           uri = intent.getParcelableExtra(
-                              Intent.EXTRA_STREAM, Uri.class
+                              Intent.EXTRA_STREAM,
+                              Uri.class
                           );
                       } else {
                           uri = intent.getParcelableExtra(
@@ -258,7 +352,9 @@ jobs:
 
                       if (uri == null) {
                           CharSequence shared =
-                              intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                              intent.getCharSequenceExtra(
+                                  Intent.EXTRA_TEXT
+                              );
 
                           if (shared != null) {
                               pendingName = "Shared Note.txt";
@@ -279,7 +375,11 @@ jobs:
                       String name = "Opened File.txt";
 
                       Cursor cursor = getContentResolver().query(
-                          uri, null, null, null, null
+                          uri,
+                          null,
+                          null,
+                          null,
+                          null
                       );
 
                       if (cursor != null) {
@@ -290,7 +390,10 @@ jobs:
                                   );
 
                                   if (index >= 0) {
-                                      name = cursor.getString(index);
+                                      String found = cursor.getString(index);
+                                      if (found != null) {
+                                          name = found;
+                                      }
                                   }
                               }
                           } finally {
@@ -302,7 +405,7 @@ jobs:
                           getContentResolver().openInputStream(uri);
 
                       if (input == null) {
-                          showError();
+                          showMessage("Unable to open selected file");
                           return;
                       }
 
@@ -328,12 +431,15 @@ jobs:
                       deliverFile();
 
                   } catch (Exception e) {
-                      showError();
+                      showMessage("Unable to read file");
                   }
               }
 
+              // Send opened file content to index.html
               private void deliverFile() {
-                  if (!pageReady || pendingContent == null || webView == null) {
+                  if (!pageReady ||
+                      pendingContent == null ||
+                      webView == null) {
                       return;
                   }
 
@@ -353,12 +459,82 @@ jobs:
                   pendingContent = null;
               }
 
-              private void showError() {
-                  if (webView != null) {
+              private void showMessage(String message) {
+                  if (webView == null) return;
+
+                  String safeMessage =
+                      org.json.JSONObject.quote(message);
+
+                  runOnUiThread(() -> {
                       webView.evaluateJavascript(
-                          "window.showMessage('Unable to open file');",
+                          "if(window.showMessage){" +
+                          "window.showMessage(" + safeMessage + ");}",
                           null
                       );
+                  });
+              }
+
+              // Handle Open and Save picker results
+              @Override
+              protected void onActivityResult(
+                  int requestCode,
+                  int resultCode,
+                  Intent data
+              ) {
+                  super.onActivityResult(
+                      requestCode,
+                      resultCode,
+                      data
+                  );
+
+                  if (requestCode == OPEN_REQUEST) {
+                      if (resultCode == RESULT_OK &&
+                          data != null &&
+                          data.getData() != null) {
+
+                          readFile(data.getData());
+                      }
+                      return;
+                  }
+
+                  if (requestCode == SAVE_REQUEST) {
+                      if (resultCode == RESULT_OK &&
+                          data != null &&
+                          data.getData() != null &&
+                          pendingSaveBytes != null) {
+
+                          try {
+                              Uri uri = data.getData();
+
+                              OutputStream output =
+                                  getContentResolver().openOutputStream(
+                                      uri,
+                                      "w"
+                                  );
+
+                              if (output == null) {
+                                  showMessage("Unable to save file");
+                                  pendingSaveBytes = null;
+                                  return;
+                              }
+
+                              output.write(pendingSaveBytes);
+                              output.flush();
+                              output.close();
+
+                              pendingSaveBytes = null;
+
+                              showMessage("File saved successfully");
+
+                          } catch (Exception e) {
+                              pendingSaveBytes = null;
+                              showMessage("File save failed");
+                          }
+
+                      } else {
+                          pendingSaveBytes = null;
+                          showMessage("Save cancelled");
+                      }
                   }
               }
 
@@ -391,7 +567,6 @@ jobs:
       - name: Generate LT Note Pad App Icons
         run: |
           python3 -m pip install Pillow
-
           python3 - <<'PY'
           from PIL import Image, ImageOps
           from pathlib import Path
