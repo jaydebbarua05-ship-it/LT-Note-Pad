@@ -9,7 +9,9 @@ permissions:
 
 jobs:
   build:
+    name: Build LT Note Pad
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
@@ -23,33 +25,35 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Accept SDK Licenses
+        run: yes | sdkmanager --licenses || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Check HTML File
+      - name: Check Project Files
         run: |
-          if [ ! -f index.html ]; then
-            echo "ERROR: index.html not found!"
-            exit 1
-          fi
-
-      - name: Prepare HTML Files
-        run: |
-          mkdir -p /tmp/lt-site
-          tar --exclude='./.git' \
-              --exclude='./.github' \
-              --exclude='./*.apk' \
-              -cf - . | tar -xf - -C /tmp/lt-site
+          test -f index.html
+          test -f icon.png
+          echo "LT Note Pad files found."
 
       - name: Create Android Project
+        shell: bash
         run: |
           mkdir -p android-build/app/src/main/assets/site
           mkdir -p android-build/app/src/main/java/com/lt/notepad
 
-          cp -R /tmp/lt-site/. android-build/app/src/main/assets/site/
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='android-build' \
+            ./ android-build/app/src/main/assets/site/
 
           cat > android-build/settings.gradle <<'EOF'
           pluginManagement {
@@ -59,6 +63,7 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -66,21 +71,20 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "LT Note Pad"
+
+          rootProject.name = "LTNotePad"
           include ':app'
           EOF
 
           cat > android-build/build.gradle <<'EOF'
           plugins {
               id 'com.android.application' version '8.7.3' apply false
-              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
           }
           EOF
 
           cat > android-build/app/build.gradle <<'EOF'
           plugins {
               id 'com.android.application'
-              id 'org.jetbrains.kotlin.android'
           }
 
           android {
@@ -99,7 +103,6 @@ jobs:
 
           cat > android-build/app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET"/>
 
               <application
                   android:label="LT Note Pad"
@@ -120,67 +123,75 @@ jobs:
           </manifest>
           EOF
 
-          cat > android-build/app/src/main/java/com/lt/notepad/MainActivity.kt <<'EOF'
-          package com.lt.notepad
+          cat > android-build/app/src/main/java/com/lt/notepad/MainActivity.java <<'EOF'
+          package com.lt.notepad;
 
-          import android.app.Activity
-          import android.os.Bundle
-          import android.webkit.WebView
-          import android.webkit.WebViewClient
-          import android.webkit.WebChromeClient
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
 
-          class MainActivity : Activity() {
+          public class MainActivity extends Activity {
 
-              private lateinit var webView: WebView
+              private WebView webView;
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
 
-                  webView = WebView(this)
+                  webView = new WebView(this);
 
-                  webView.settings.javaScriptEnabled = true
-                  webView.settings.domStorageEnabled = true
-                  webView.settings.allowFileAccess = true
-                  webView.settings.allowContentAccess = true
+                  webView.getSettings().setJavaScriptEnabled(true);
+                  webView.getSettings().setDomStorageEnabled(true);
+                  webView.getSettings().setAllowFileAccess(true);
+                  webView.getSettings().setAllowContentAccess(true);
 
-                  webView.webViewClient = WebViewClient()
-                  webView.webChromeClient = WebChromeClient()
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient());
 
-                  setContentView(webView)
+                  setContentView(webView);
 
                   if (savedInstanceState == null) {
                       webView.loadUrl(
                           "file:///android_asset/site/index.html"
-                      )
+                      );
                   } else {
-                      webView.restoreState(savedInstanceState)
+                      webView.restoreState(savedInstanceState);
                   }
               }
 
-              override fun onSaveInstanceState(outState: Bundle) {
-                  webView.saveState(outState)
-                  super.onSaveInstanceState(outState)
+              @Override
+              protected void onSaveInstanceState(Bundle outState) {
+                  webView.saveState(outState);
+                  super.onSaveInstanceState(outState);
               }
 
-              @Deprecated("Deprecated in Android")
-              override fun onBackPressed() {
+              @Override
+              public void onBackPressed() {
                   if (webView.canGoBack()) {
-                      webView.goBack()
+                      webView.goBack();
                   } else {
-                      super.onBackPressed()
+                      super.onBackPressed();
                   }
               }
           }
           EOF
 
-      - name: Build LT Note Pad APK
+      - name: Build APK
         run: |
           cd android-build
-          gradle assembleDebug
+          gradle --no-daemon assembleDebug
 
-      - name: Upload APK
+      - name: Verify APK
+        run: |
+          test -f android-build/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android-build/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload LT Note Pad APK
         uses: actions/upload-artifact@v4
         with:
           name: LT-Note-Pad-APK
           path: android-build/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
