@@ -26,7 +26,7 @@ input{width:100%;background:#17233a;color:white;border:1px solid #34445f;border-
 .editorhead{padding:12px;background:#192740;display:flex;justify-content:space-between;color:#a9bad5;font-size:13px}
 textarea{width:100%;height:55vh;min-height:300px;resize:vertical;border:0;outline:none;padding:16px;background:#0d1526;color:#d8e6ff;font-family:Consolas,monospace;font-size:14px;line-height:1.6;tab-size:2}
 .status{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:#8fa1bd;font-size:12px;padding:12px 2px}
-#message{color:#65a5ff;font-size:13px;padding:5px 2px;min-height:20px}
+#message{color:#65a5ff;font-size:13px;padding:8px 2px;min-height:25px}
 #preview{display:none;width:100%;height:55vh;background:white;border:0;border-radius:10px;margin-top:12px}
 footer{text-align:center;color:#71809c;padding:20px;font-size:12px}
 </style>
@@ -42,6 +42,7 @@ footer{text-align:center;color:#71809c;padding:20px;font-size:12px}
 </header>
 
 <div class="container">
+
  <input id="filename" value="My Note" placeholder="File name">
 
  <div class="toolbar">
@@ -71,6 +72,7 @@ footer{text-align:center;color:#71809c;padding:20px;font-size:12px}
 
  <div id="message" role="status"></div>
  <iframe id="preview" sandbox="allow-scripts allow-forms"></iframe>
+
 </div>
 
 <footer>LT Note Pad • Your notes, your files</footer>
@@ -90,16 +92,14 @@ function showMessage(text){
 
 function updateStatus(){
  const text = editor.value;
- document.getElementById("chars").textContent =
-  "Characters: " + text.length;
- document.getElementById("lines").textContent =
-  "Lines: " + text.split("\n").length;
+ document.getElementById("chars").textContent = "Characters: " + text.length;
+ document.getElementById("lines").textContent = "Lines: " + text.split("\n").length;
 }
 
-function setFileType(name){
- const ext = (name.split(".").pop() || "").toLowerCase();
- document.getElementById("filetype").textContent =
-  ext === "txt" || ext === "text" ? "TEXT FILE" : "HTML FILE";
+function safeName(){
+ return (filename.value.trim() || "My Note")
+  .replace(/[\\/:*?"<>|]/g,"_")
+  .replace(/\.(html?|txt|text)$/i,"");
 }
 
 function hidePreview(){
@@ -121,66 +121,62 @@ function newFile(){
 
 function openFile(){
  if(window.AndroidBridge){
-  window.AndroidBridge.openFile();
+  AndroidBridge.openFile();
  }else{
   fileInput.click();
  }
 }
 
-fileInput.addEventListener("change", function(){
- const file = this.files && this.files[0];
+fileInput.addEventListener("change",function(){
+ const file = this.files[0];
  if(!file) return;
 
  const reader = new FileReader();
 
  reader.onload = function(e){
-  editor.value = String(e.target.result || "");
-  filename.value = file.name.replace(/\.(html?|txt|text)$/i,"");
-  setFileType(file.name);
-  updateStatus();
-  hidePreview();
-  showMessage("File opened successfully.");
+  receiveOpenedFile(file.name,e.target.result);
  };
 
  reader.onerror = function(){
-  showMessage("Could not read the selected file.");
+  showMessage("Unable to read file.");
  };
 
  reader.readAsText(file);
  this.value = "";
 });
 
-// Called by Android when a file is opened through Open With
-window.receiveOpenedFile = function(name, content){
+window.receiveOpenedFile = function(name,content){
  editor.value = content || "";
  filename.value = (name || "My Note").replace(/\.(html?|txt|text)$/i,"");
- setFileType(name || "My Note.html");
+
+ const ext = (name || "").split(".").pop().toLowerCase();
+ document.getElementById("filetype").textContent =
+  ext === "txt" || ext === "text" ? "TEXT FILE" : "HTML FILE";
+
  updateStatus();
  hidePreview();
  showMessage("File opened successfully.");
 };
 
-// Save file using Android's document picker or browser download
-function downloadFile(content, name, type){
+function downloadFile(content,name,mime){
  if(window.AndroidBridge){
-  const blob = new Blob([content], {type:type});
+  const blob = new Blob([content],{type:mime});
   const reader = new FileReader();
 
   reader.onload = function(){
-   const dataURL = String(reader.result || "");
-   const base64 = dataURL.split(",")[1] || "";
-   window.AndroidBridge.saveFile(name, type, base64);
+   const base64 = String(reader.result).split(",")[1];
+   AndroidBridge.saveFile(name,mime,base64);
   };
 
   reader.onerror = function(){
-   showMessage("Could not prepare the file.");
+   showMessage("File preparation failed.");
   };
 
   reader.readAsDataURL(blob);
   return;
  }
 
- const blob = new Blob([content], {type:type});
+ const blob = new Blob([content],{type:mime});
  const url = URL.createObjectURL(blob);
  const a = document.createElement("a");
 
@@ -190,23 +186,14 @@ function downloadFile(content, name, type){
  a.click();
  a.remove();
 
- setTimeout(function(){
-  URL.revokeObjectURL(url);
- }, 1500);
-
+ setTimeout(()=>URL.revokeObjectURL(url),1500);
  showMessage("Download started.");
-}
-
-function safeName(){
- return (filename.value.trim() || "My Note")
-  .replace(/[\\/:*?"<>|]/g, "_")
-  .replace(/\.(html?|txt|text)$/i, "");
 }
 
 function saveHTML(){
  downloadFile(
   editor.value,
-  safeName() + ".html",
+  safeName()+".html",
   "text/html"
  );
 }
@@ -214,7 +201,7 @@ function saveHTML(){
 function saveTXT(){
  downloadFile(
   editor.value,
-  safeName() + ".txt",
+  safeName()+".txt",
   "text/plain"
  );
 }
@@ -222,8 +209,8 @@ function saveTXT(){
 function preview(){
  previewFrame.srcdoc = editor.value;
  previewFrame.style.display = "block";
- previewFrame.scrollIntoView({behavior:"smooth", block:"start"});
- showMessage("HTML Preview opened.");
+ previewFrame.scrollIntoView({behavior:"smooth",block:"start"});
+ showMessage("Preview opened.");
 }
 
 function clearEditor(){
@@ -235,16 +222,14 @@ function clearEditor(){
  }
 }
 
-editor.addEventListener("input", function(){
- updateStatus();
-});
+editor.addEventListener("input",updateStatus);
 
-editor.addEventListener("keydown", function(e){
+editor.addEventListener("keydown",function(e){
  if(e.key === "Tab"){
   e.preventDefault();
   const start = this.selectionStart;
   const end = this.selectionEnd;
-  this.setRangeText("  ", start, end, "end");
+  this.setRangeText("  ",start,end,"end");
   updateStatus();
  }
 });
