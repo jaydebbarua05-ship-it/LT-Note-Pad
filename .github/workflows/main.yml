@@ -48,6 +48,7 @@ jobs:
         run: |
           mkdir -p android-build/app/src/main/assets/site
           mkdir -p android-build/app/src/main/java/com/lt/notepad
+          mkdir -p android-build/app/src/main/res
 
           rsync -a \
             --exclude='.git' \
@@ -106,6 +107,8 @@ jobs:
 
               <application
                   android:label="LT Note Pad"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:usesCleartextTraffic="true">
 
@@ -177,6 +180,47 @@ jobs:
               }
           }
           EOF
+
+      - name: Generate LT Note Pad App Icons
+        run: |
+          python3 -m pip install Pillow
+
+          python3 - <<'PY'
+          from PIL import Image, ImageOps
+          from pathlib import Path
+
+          source = Image.open("icon.png").convert("RGBA")
+
+          icon = ImageOps.fit(
+              source,
+              (512, 512),
+              method=Image.Resampling.LANCZOS
+          )
+
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192
+          }
+
+          base = Path("android-build/app/src/main/res")
+
+          for folder, size in sizes.items():
+              target = base / folder
+              target.mkdir(parents=True, exist_ok=True)
+
+              resized = icon.resize(
+                  (size, size),
+                  Image.Resampling.LANCZOS
+              )
+
+              resized.save(target / "ic_launcher.png")
+              resized.save(target / "ic_launcher_round.png")
+
+          print("LT Note Pad icons generated successfully.")
+          PY
 
       - name: Build APK
         run: |
