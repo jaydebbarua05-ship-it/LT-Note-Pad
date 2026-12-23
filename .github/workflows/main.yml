@@ -121,6 +121,33 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
 
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.BROWSABLE"/>
+                          <data android:scheme="content" android:mimeType="text/plain"/>
+                      </intent-filter>
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.BROWSABLE"/>
+                          <data android:scheme="content" android:mimeType="text/html"/>
+                      </intent-filter>
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.BROWSABLE"/>
+                          <data android:scheme="content" android:mimeType="application/xhtml+xml"/>
+                      </intent-filter>
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <data android:mimeType="text/plain"/>
+                      </intent-filter>
+
                   </activity>
               </application>
           </manifest>
@@ -130,14 +157,77 @@ jobs:
           package com.lt.notepad;
 
           import android.app.Activity;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.net.Uri;
           import android.os.Bundle;
+          import android.provider.OpenableColumns;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.webkit.WebChromeClient;
 
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
           public class MainActivity extends Activity {
 
               private WebView webView;
+
+              private static final int OPEN_REQUEST = 101;
+              private static final int SAVE_REQUEST = 102;
+
+              private byte[] pendingSaveBytes;
+              private String pendingSaveMime = "text/plain";
+              private String pendingFileName = "My Note.txt";
+
+              private String incomingName;
+              private String incomingContent;
+              private boolean pageReady = false;
+
+              private class AndroidBridge {
+
+                  @JavascriptInterface
+                  public void openFile() {
+                      runOnUiThread(() -> {
+                          try {
+                              Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                              intent.addCategory(Intent.CATEGORY_OPENABLE);
+                              intent.setType("*/*");
+                              intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                              startActivityForResult(intent, OPEN_REQUEST);
+                          } catch (Exception e) {
+                              sendMessage("Unable to open file picker.");
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void saveFile(String name, String mime, String base64) {
+                      runOnUiThread(() -> {
+                          try {
+                              pendingSaveBytes = Base64.decode(base64, Base64.DEFAULT);
+                              pendingSaveMime = mime == null ? "text/plain" : mime;
+                              pendingFileName = name == null ? "My Note.txt" : name;
+
+                              Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                              intent.addCategory(Intent.CATEGORY_OPENABLE);
+                              intent.setType(pendingSaveMime);
+                              intent.putExtra(Intent.EXTRA_TITLE, pendingFileName);
+                              intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+
+                              startActivityForResult(intent, SAVE_REQUEST);
+
+                          } catch (Exception e) {
+                              pendingSaveBytes = null;
+                              sendMessage("Save could not start.");
+                          }
+                      });
+                  }
+              }
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -150,29 +240,186 @@ jobs:
                   webView.getSettings().setAllowFileAccess(true);
                   webView.getSettings().setAllowContentAccess(true);
 
-                  webView.setWebViewClient(new WebViewClient());
+                  webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          pageReady = true;
+                          dispatchIncomingFile();
+                      }
+                  });
+
                   webView.setWebChromeClient(new WebChromeClient());
 
                   setContentView(webView);
 
-                  if (savedInstanceState == null) {
-                      webView.loadUrl(
-                          "file:///android_asset/site/index.html"
+                  webView.loadUrl("file:///android_asset/site/index.html");
+
+                  handleIntent(getIntent());
+              }
+
+              private void handleIntent(Intent intent) {
+                  if (intent == null) return;
+
+                  String action = intent.getAction();
+                  Uri uri = null;
+
+                  if (Intent.ACTION_VIEW.equals(action)) {
+                      uri = intent.getData();
+                  } else if (Intent.ACTION_SEND.equals(action)) {
+                      if (android.os.Build.VERSION.SDK_INT >= 33) {
+                          uri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+                      } else {
+                          uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                      }
+
+                      if (uri == null) {
+                          CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                          if (text != null) {
+                              incomingName = "Shared Note.txt";
+                              incomingContent = text.toString();
+                              dispatchIncomingFile();
+                              return;
+                          }
+                      }
+                  }
+
+                  if (uri != null) {
+                      readIncomingFile(uri);
+                  }
+              }
+
+              private void readIncomingFile(Uri uri) {
+                  try {
+                      String name = "Opened File.txt";
+
+                      Cursor cursor = getContentResolver().query(
+                          uri, null, null, null, null
                       );
-                  } else {
-                      webView.restoreState(savedInstanceState);
+
+                      if (cursor != null) {
+                          try {
+                              if (cursor.moveToFirst()) {
+                                  int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                  if (index >= 0) name = cursor.getString(index);
+                              }
+                          } finally {
+                              cursor.close();
+                          }
+                      }
+
+                      InputStream input = getContentResolver().openInputStream(uri);
+                      if (input == null) {
+                          sendMessage("Unable to read this file.");
+                          return;
+                      }
+
+                      ByteArrayOutputStream output = new ByteArrayOutputStream();
+                      byte[] buffer = new byte[8192];
+                      int count;
+
+                      while ((count = input.read(buffer)) != -1) {
+                          output.write(buffer, 0, count);
+                      }
+
+                      input.close();
+
+                      incomingName = name;
+                      incomingContent = new String(
+                          output.toByteArray(), StandardCharsets.UTF_8
+                      );
+
+                      dispatchIncomingFile();
+
+                  } catch (Exception e) {
+                      sendMessage("Unable to open this file.");
+                  }
+              }
+
+              private void dispatchIncomingFile() {
+                  if (!pageReady || incomingContent == null || webView == null) return;
+
+                  String name = org.json.JSONObject.quote(incomingName);
+                  String content = org.json.JSONObject.quote(incomingContent);
+
+                  webView.evaluateJavascript(
+                      "window.receiveOpenedFile(" + name + "," + content + ");",
+                      null
+                  );
+
+                  incomingName = null;
+                  incomingContent = null;
+              }
+
+              private void sendMessage(String text) {
+                  if (webView == null) return;
+
+                  String safe = org.json.JSONObject.quote(text);
+
+                  runOnUiThread(() -> webView.evaluateJavascript(
+                      "if(window.showMessage) window.showMessage(" + safe + ");",
+                      null
+                  ));
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+
+                  if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                      if (requestCode == SAVE_REQUEST) {
+                          pendingSaveBytes = null;
+                          sendMessage("Save cancelled.");
+                      }
+                      return;
+                  }
+
+                  Uri uri = data.getData();
+
+                  if (requestCode == OPEN_REQUEST) {
+                      readIncomingFile(uri);
+                  }
+
+                  if (requestCode == SAVE_REQUEST) {
+                      try {
+                          OutputStream output = getContentResolver().openOutputStream(uri, "w");
+
+                          if (output == null || pendingSaveBytes == null) {
+                              sendMessage("Unable to save file.");
+                              return;
+                          }
+
+                          output.write(pendingSaveBytes);
+                          output.flush();
+                          output.close();
+
+                          pendingSaveBytes = null;
+                          sendMessage("File saved successfully.");
+
+                      } catch (Exception e) {
+                          pendingSaveBytes = null;
+                          sendMessage("File save failed.");
+                      }
                   }
               }
 
               @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  handleIntent(intent);
+              }
+
+              @Override
               protected void onSaveInstanceState(Bundle outState) {
-                  webView.saveState(outState);
+                  if (webView != null) webView.saveState(outState);
                   super.onSaveInstanceState(outState);
               }
 
               @Override
               public void onBackPressed() {
-                  if (webView.canGoBack()) {
+                  if (webView != null && webView.canGoBack()) {
                       webView.goBack();
                   } else {
                       super.onBackPressed();
@@ -190,12 +437,7 @@ jobs:
           from pathlib import Path
 
           source = Image.open("icon.png").convert("RGBA")
-
-          icon = ImageOps.fit(
-              source,
-              (512, 512),
-              method=Image.Resampling.LANCZOS
-          )
+          icon = ImageOps.fit(source, (512, 512), method=Image.Resampling.LANCZOS)
 
           sizes = {
               "mipmap-mdpi": 48,
@@ -211,15 +453,11 @@ jobs:
               target = base / folder
               target.mkdir(parents=True, exist_ok=True)
 
-              resized = icon.resize(
-                  (size, size),
-                  Image.Resampling.LANCZOS
-              )
-
+              resized = icon.resize((size, size), Image.Resampling.LANCZOS)
               resized.save(target / "ic_launcher.png")
               resized.save(target / "ic_launcher_round.png")
 
-          print("LT Note Pad icons generated successfully.")
+          print("App icons generated.")
           PY
 
       - name: Build APK
